@@ -25,6 +25,7 @@ export default function AdminVaultGate({ children }) {
 
   const [checking, setChecking] = useState(true);
   const [status, setStatus] = useState({ configured: false, unlocked: false, lockedSeconds: 0 });
+  const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState('');
 
   // Setup state
@@ -45,6 +46,7 @@ export default function AdminVaultGate({ children }) {
 
   const loadStatus = useCallback(async () => {
     setChecking(true);
+    setLoadFailed(false);
     setError('');
     try {
       const data = await adminService.getVaultStatus();
@@ -54,6 +56,7 @@ export default function AdminVaultGate({ children }) {
         setSetupQr(begin);
       }
     } catch (err) {
+      setLoadFailed(true);
       setError(err?.message || 'Unable to verify admin session');
     } finally {
       setChecking(false);
@@ -307,6 +310,37 @@ export default function AdminVaultGate({ children }) {
                 >
                   <span>{language === 'km' ? 'បន្តទៅ Admin' : 'Continue to Admin'}</span>
                   <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ) : loadFailed && !status.configured && !setupQr ? (
+            <div className="space-y-4">
+              <div>
+                <h1 className="text-lg font-bold text-slate-900">
+                  {language === 'km' ? 'មិនអាចផ្ទុកការកំណត់សុវត្ថិភាព Admin បានទេ' : 'Admin Session Verification Required'}
+                </h1>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  {language === 'km'
+                    ? 'ប្រសិនបើគណនីនេះទើបត្រូវបានដំឡើងជា Admin ថ្មីៗ សូមចាកចេញ (Sign out) រួចចូលម្ដងទៀត ឬចុចព្យាយាមម្ដងទៀត។'
+                    : 'If this account was recently granted Admin access, sign out and sign in again to refresh your token, or retry below.'}
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="button"
+                  onClick={loadStatus}
+                  className="flex-1 h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>{language === 'km' ? 'ព្យាយាមម្ដងទៀត' : 'Retry'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={logout}
+                  className="flex-1 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>{language === 'km' ? 'ចាកចេញ & ចូលម្ដងទៀត' : 'Sign Out & Re-login'}</span>
                 </button>
               </div>
             </div>

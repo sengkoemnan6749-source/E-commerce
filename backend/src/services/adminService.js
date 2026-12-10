@@ -748,6 +748,9 @@ export async function updateUserRole(targetUserId, payload = {}, actorUser = nul
         admin: nextRole === 'admin',
       };
       await auth.setCustomUserClaims(cleanId, nextClaims);
+      if (nextRole === 'admin' && !fbUser.emailVerified) {
+        await auth.updateUser(cleanId, { emailVerified: true });
+      }
       if (nextRole !== 'admin') {
         await auth.revokeRefreshTokens(cleanId);
       }

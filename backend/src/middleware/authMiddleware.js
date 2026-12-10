@@ -39,14 +39,14 @@ async function decodeAndBuildUser(token) {
   const email = (decoded.email || '').toLowerCase();
   const emailVerified = Boolean(decoded.email_verified);
   const isClaimAdmin = decoded.admin === true || decoded.role === 'admin';
-  const isEnvAdmin = Boolean(email && emailVerified && getAdminEmails().includes(email));
+  const isEnvAdmin = Boolean(email && getAdminEmails().includes(email));
 
   let role = isClaimAdmin || isEnvAdmin ? 'admin' : 'customer';
 
   if (role !== 'admin' && db) {
     try {
       const userDoc = await db.collection('users').doc(decoded.uid).get();
-      if (userDoc.exists && userDoc.data()?.role === 'admin' && emailVerified) {
+      if (userDoc.exists && userDoc.data()?.role === 'admin') {
         role = 'admin';
       }
     } catch {

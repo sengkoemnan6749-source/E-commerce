@@ -241,7 +241,7 @@ export const authService = {
     const cleanEmail = email.trim();
     try {
       const credential = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
-      const idToken = await credential.user.getIdToken();
+      const idToken = await credential.user.getIdToken(true);
       api.setAuthToken(idToken);
       const twoFactor = await this.getTwoFactorStatus();
       if (twoFactor.enabled && !twoFactor.verified) {
@@ -333,7 +333,7 @@ export const authService = {
     }
     try {
       const credential = await signInWithPopup(firebaseAuth, googleProvider);
-      const idToken = await credential.user.getIdToken();
+      const idToken = await credential.user.getIdToken(true);
       api.setAuthToken(idToken);
       const twoFactor = await this.getTwoFactorStatus();
       if (twoFactor.enabled && !twoFactor.verified) {
