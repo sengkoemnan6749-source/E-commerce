@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Copy, Check, RefreshCw, Loader2, Clock, AlertCircle } from 'lucide-react';
+import { Copy, Check, RefreshCw, Loader2, Clock, AlertCircle, Smartphone, ExternalLink } from 'lucide-react';
 import { formatUSD, formatKHR } from '../../utils/formatPrice';
 import { useToast, useLanguage } from '../../store/StoreContext';
 import { paymentService } from '../../services/paymentService';
@@ -282,6 +282,88 @@ export default function KHQRPayment({
       'info'
     );
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleOpenAbaMobile = () => {
+    if (!session) return;
+    const rawQr = session?.khqrString || session?.qr;
+    if (rawQr) {
+      try {
+        navigator.clipboard?.writeText(rawQr);
+      } catch {
+        // Ignore clipboard denial
+      }
+    }
+    const ua = navigator.userAgent || '';
+    const isAndroid = /Android/i.test(ua);
+    const isIOS = /iPhone|iPad|iPod/i.test(ua);
+    const isInAppWebView = /FBAN|FBAV|Instagram|Telegram|Line|wv|MiuiBrowser|SamsungBrowser/i.test(ua);
+    const isChromeAndroid = isAndroid && /Chrome/i.test(ua) && !isInAppWebView;
+
+    if (!isAndroid && !isIOS) {
+      if (session.abaPaywayLink) {
+        window.open(session.abaPaywayLink, '_blank', 'noopener');
+        addToast(
+          language === 'km'
+            ? 'បានបើក ABA PayWay Link! សូមស្កេនដើម្បីទូទាត់។'
+            : 'Opened ABA PayWay Link! Scan to pay.',
+          'info'
+        );
+      } else {
+        handleCopy();
+      }
+      return;
+    }
+
+    if (!session.abaScheme) {
+      const fallbackUrl = session.abaPaywayLink || session.deeplink;
+      if (fallbackUrl) {
+        const w = window.open(fallbackUrl, '_blank', 'noopener');
+        if (!w) window.location.href = fallbackUrl;
+      } else {
+        handleCopy();
+      }
+      return;
+    }
+
+    if (isChromeAndroid && session.abaAndroidIntent) {
+      window.location.href = session.abaAndroidIntent;
+      return;
+    }
+
+    window.location.href = session.abaScheme;
+    if (session.abaPaywayLink) {
+      window.setTimeout(() => {
+        if (!document.hidden && session?.abaPaywayLink) {
+          const w = window.open(session.abaPaywayLink, '_blank', 'noopener');
+          if (!w) window.location.href = session.abaPaywayLink;
+        }
+      }, 1600);
+    }
+  };
+
+  const handleOpenBakongApp = () => {
+    if (!session) return;
+    const rawQr = session?.khqrString || session?.qr;
+    if (rawQr) {
+      try {
+        navigator.clipboard?.writeText(rawQr);
+      } catch {
+        // Ignore clipboard denial
+      }
+    }
+    const targetUrl =
+      session.deeplink ||
+      session.bakongScheme ||
+      (rawQr ? `https://bakong-deeplink.nbc.gov.kh/bakong/payment?qr=${encodeURIComponent(rawQr)}` : null);
+    if (!targetUrl) {
+      handleCopy();
+      return;
+    }
+    const w = window.open(targetUrl, '_blank', 'noopener');
+    if (!w) {
+      window.location.href = targetUrl;
+    }
   };
 
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
@@ -573,6 +655,34 @@ export default function KHQRPayment({
             <span>{language === 'km' ? 'QR ថ្មី' : 'Refresh'}</span>
           </button>
         </div>
+
+        {session && !paidConfirmed && !isExpired && (
+          <div className="pt-1 space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              {language === 'km' ? 'បើកកម្មវិធីធនាគារដើម្បីទូទាត់' : 'Pay Directly in Banking App'}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={loadingQr}
+                onClick={handleOpenAbaMobile}
+                className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#003B8E] hover:bg-[#002f73] text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span>{language === 'km' ? 'បើក ABA Mobile' : 'Open ABA Mobile'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={loadingQr}
+                onClick={handleOpenBakongApp}
+                className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#E31E24] hover:bg-[#c8181d] text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span>{language === 'km' ? 'បើក Bakong App' : 'Open Bakong App'}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {awaitingAdmin && !paidConfirmed && (
           <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-700 flex items-center justify-center gap-2.5">
