@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
-import { BakongKHQR, IndividualInfo, khqrData } from 'bakong-khqr';
+import { BakongKHQR, IndividualInfo, SourceInfo, khqrData } from 'bakong-khqr';
 import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '../config/firebase.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -134,10 +134,10 @@ async function trySettleFromBakongApiResult(
     { req, user, providerLabel }
   );
 
-  if (
-    apiResult.data.toAccountId &&
-    String(apiResult.data.toAccountId).trim().toLowerCase() !== config.accountId.toLowerCase()
-  ) {
+  const actualTo = String(apiResult.data.toAccountId || '').trim().toLowerCase();
+  const isAllowedAbaSettlement =
+    Boolean(paymentData.abaPaywayMd5) && (actualTo.includes('@abaa') || actualTo.includes('aba'));
+  if (actualTo && actualTo !== config.accountId.toLowerCase() && !isAllowedAbaSettlement) {
     await reportPaymentSecurityIncident(req || user, {
       reason: 'PAYMENT_RECIPIENT_MISMATCH',
       transactionId: paymentData.transactionId,
@@ -330,6 +330,11 @@ async function generateBakongViaGateway(config, { amount, currency, billNumber }
       qrDataUrl: String(d?.qrDataUrl || '').trim() || null,
       txToken: String(d?.txToken || '').trim() || null,
       deeplink: d?.deeplink || d?.mobilePayUrl || null,
+      abaScheme: String(d?.abaScheme || '').trim() || null,
+      abaAndroidIntent: String(d?.abaAndroidIntent || '').trim() || null,
+      abaPaywayLink: String(d?.abaPaywayLink || '').trim() || null,
+      abaPaywayMd5: String(d?.abaPaywayMd5 || '').trim().toLowerCase() || null,
+      bakongScheme: String(d?.bakongScheme || d?.deeplink || '').trim() || null,
       expirationTimestamp: Number(d?.expiresAt || d?.expirationTimestamp) || null,
     };
   } catch (err) {
@@ -483,6 +488,11 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
   let txToken = null;
   let gatewayQrDataUrl = null;
   let deeplink = null;
+  let abaScheme = null;
+  let abaAndroidIntent = null;
+  let abaPaywayLink = null;
+  let abaPaywayMd5 = null;
+  let bakongScheme = null;
   let generatedViaGateway = false;
 
   if (!config.token && config.gatewayUrl) {
@@ -497,6 +507,11 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
       txToken = gwResult.txToken || null;
       gatewayQrDataUrl = gwResult.qrDataUrl || null;
       deeplink = gwResult.deeplink || null;
+      abaScheme = gwResult.abaScheme || null;
+      abaAndroidIntent = gwResult.abaAndroidIntent || null;
+      abaPaywayLink = gwResult.abaPaywayLink || null;
+      abaPaywayMd5 = gwResult.abaPaywayMd5 || null;
+      bakongScheme = gwResult.bakongScheme || deeplink || null;
       if (gwResult.expirationTimestamp && gwResult.expirationTimestamp > Date.now() + 15000) {
         expiresAt = new Date(gwResult.expirationTimestamp).toISOString();
       }
@@ -534,6 +549,19 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
 
     khqrString = generated.data.qr;
     md5Hash = generated.data.md5;
+
+    const sourceInfo = new SourceInfo(
+      'https://khqr-aba-autoverify.vercel.app/logo.svg',
+      config.merchantName || 'TechTonic Store',
+      'https://khqr-aba-autoverify.vercel.app'
+    );
+    const dlRes = await BakongKHQR.generateDeepLink(
+      `${config.apiUrl}/v1/generate_deeplink_by_qr`,
+      khqrString,
+      sourceInfo
+    ).catch(() => null);
+    deeplink = dlRes?.data?.shortLink || null;
+    bakongScheme = deeplink;
   }
 
   const qrDataUrl =
@@ -557,6 +585,11 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
     txToken,
     billNumber,
     deeplink: deeplink || null,
+    bakongScheme: bakongScheme || deeplink || null,
+    abaScheme: abaScheme || null,
+    abaAndroidIntent: abaAndroidIntent || null,
+    abaPaywayLink: abaPaywayLink || null,
+    abaPaywayMd5: abaPaywayMd5 || null,
     bakongAccountId: config.accountId,
     merchantName: config.merchantName,
     orderId: null,
@@ -596,6 +629,11 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
     khqrString,
     qrDataUrl,
     deeplink: deeplink || null,
+    bakongScheme: bakongScheme || deeplink || null,
+    abaScheme: abaScheme || null,
+    abaAndroidIntent: abaAndroidIntent || null,
+    abaPaywayLink: abaPaywayLink || null,
+    abaPaywayMd5: abaPaywayMd5 || null,
     bakongAccountId: config.accountId,
     merchantName: config.merchantName,
     amount: record.amount,
@@ -703,9 +741,23 @@ export async function verifyKhqrPayment(payload = {}, user = null, req = null) {
     try {
       const effectiveTxToken = payload.txToken || paymentData.txToken || null;
       const effectiveMd5 = String(payload.md5 || payload.md5Hash || paymentData.md5Hash || '').trim();
-      const apiResult = config.token
+      let apiResult = config.token
         ? await checkBakongTransactionByMd5(effectiveMd5, config)
         : await checkBakongViaGateway(effectiveMd5, config.gatewayUrl, effectiveTxToken);
+
+      if (apiResult?.responseCode !== 0 && paymentData.abaPaywayMd5 && paymentData.abaPaywayMd5 !== effectiveMd5) {
+        if (config.token) {
+          const altResult = await checkBakongTransactionByMd5(paymentData.abaPaywayMd5, config).catch(() => null);
+          if (altResult?.responseCode === 0 && altResult?.data) {
+            apiResult = altResult;
+          }
+        } else if (!effectiveTxToken && config.gatewayUrl) {
+          const altResult = await checkBakongViaGateway(paymentData.abaPaywayMd5, config.gatewayUrl, null).catch(() => null);
+          if (altResult?.responseCode === 0 && altResult?.data) {
+            apiResult = altResult;
+          }
+        }
+      }
 
       const settled = await trySettleFromBakongApiResult(
         firestore,
