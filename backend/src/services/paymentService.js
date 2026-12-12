@@ -760,18 +760,26 @@ export async function verifyKhqrPayment(payload = {}, user = null, req = null) {
     try {
       const effectiveTxToken = payload.txToken || paymentData.txToken || null;
       const effectiveMd5 = String(payload.md5 || payload.md5Hash || paymentData.md5Hash || '').trim();
+      const effectiveAbaMd5 = String(payload.abaMd5 || paymentData.abaPaywayMd5 || '').trim() || null;
       let apiResult = config.token
         ? await checkBakongTransactionByMd5(effectiveMd5, config)
         : await checkBakongViaGateway(effectiveMd5, config.gatewayUrl, effectiveTxToken);
 
-      if (apiResult?.responseCode !== 0 && paymentData.abaPaywayMd5 && paymentData.abaPaywayMd5 !== effectiveMd5) {
+      if (apiResult?.responseCode !== 0 && config.token && config.gatewayUrl && (effectiveTxToken || effectiveAbaMd5)) {
+        const gwPaywayResult = await checkBakongViaGateway(effectiveAbaMd5 || effectiveMd5, config.gatewayUrl, effectiveTxToken).catch(() => null);
+        if (gwPaywayResult?.responseCode === 0 && gwPaywayResult?.data) {
+          apiResult = gwPaywayResult;
+        }
+      }
+
+      if (apiResult?.responseCode !== 0 && effectiveAbaMd5 && effectiveAbaMd5 !== effectiveMd5) {
         if (config.token) {
-          const altResult = await checkBakongTransactionByMd5(paymentData.abaPaywayMd5, config).catch(() => null);
+          const altResult = await checkBakongTransactionByMd5(effectiveAbaMd5, config).catch(() => null);
           if (altResult?.responseCode === 0 && altResult?.data) {
             apiResult = altResult;
           }
         } else if (!effectiveTxToken && config.gatewayUrl) {
-          const altResult = await checkBakongViaGateway(paymentData.abaPaywayMd5, config.gatewayUrl, null).catch(() => null);
+          const altResult = await checkBakongViaGateway(effectiveAbaMd5, config.gatewayUrl, null).catch(() => null);
           if (altResult?.responseCode === 0 && altResult?.data) {
             apiResult = altResult;
           }
