@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
-import { BakongKHQR, IndividualInfo, SourceInfo, khqrData } from 'bakong-khqr';
+import { BakongKHQR, IndividualInfo, khqrData } from 'bakong-khqr';
 import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '../config/firebase.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -294,7 +294,7 @@ async function queryBakongGatewayTokenless(md5Hash) {
 
 async function generateBakongViaGateway(config, { amount, currency, billNumber }) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
+  const timer = setTimeout(() => controller.abort(), 14000);
   try {
     const res = await fetch(`${config.gatewayUrl}/api/generate-khqr`, {
       method: 'POST',
@@ -335,6 +335,7 @@ async function generateBakongViaGateway(config, { amount, currency, billNumber }
       abaPaywayLink: String(d?.abaPaywayLink || '').trim() || null,
       abaPaywayMd5: String(d?.abaPaywayMd5 || '').trim().toLowerCase() || null,
       bakongScheme: String(d?.bakongScheme || d?.deeplink || '').trim() || null,
+      bakongAndroidIntent: String(d?.bakongAndroidIntent || d?.deeplink || '').trim() || null,
       expirationTimestamp: Number(d?.expiresAt || d?.expirationTimestamp) || null,
     };
   } catch (err) {
@@ -493,9 +494,10 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
   let abaPaywayLink = null;
   let abaPaywayMd5 = null;
   let bakongScheme = null;
+  let bakongAndroidIntent = null;
   let generatedViaGateway = false;
 
-  if (!config.token && config.gatewayUrl) {
+  if (config.gatewayUrl) {
     try {
       const gwResult = await generateBakongViaGateway(config, {
         amount: normalizedAmount,
@@ -512,6 +514,7 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
       abaPaywayLink = gwResult.abaPaywayLink || null;
       abaPaywayMd5 = gwResult.abaPaywayMd5 || null;
       bakongScheme = gwResult.bakongScheme || deeplink || null;
+      bakongAndroidIntent = gwResult.bakongAndroidIntent || deeplink || null;
       if (gwResult.expirationTimestamp && gwResult.expirationTimestamp > Date.now() + 15000) {
         expiresAt = new Date(gwResult.expirationTimestamp).toISOString();
       }
@@ -550,18 +553,32 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
     khqrString = generated.data.qr;
     md5Hash = generated.data.md5;
 
-    const sourceInfo = new SourceInfo(
-      'https://khqr-aba-autoverify.vercel.app/logo.svg',
-      config.merchantName || 'TechTonic Store',
-      'https://khqr-aba-autoverify.vercel.app'
-    );
-    const dlRes = await BakongKHQR.generateDeepLink(
-      `${config.apiUrl}/v1/generate_deeplink_by_qr`,
-      khqrString,
-      sourceInfo
-    ).catch(() => null);
-    deeplink = dlRes?.data?.shortLink || null;
+    try {
+      const dlCtrl = new AbortController();
+      const dlTimer = setTimeout(() => dlCtrl.abort(), 5000);
+      const dlResp = await fetch(`${config.apiUrl}/v1/generate_deeplink_by_qr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          qr: khqrString,
+          sourceInfo: {
+            appIconUrl: 'https://khqr-aba-autoverify.vercel.app/nanpay_logo.png',
+            appName: config.merchantName || 'TechTonic Store',
+            appDeepLinkCallback: 'https://khqr-aba-autoverify.vercel.app',
+          },
+        }),
+        signal: dlCtrl.signal,
+      });
+      clearTimeout(dlTimer);
+      const dlJson = await dlResp.json().catch(() => null);
+      if (dlJson?.responseCode === 0 && dlJson?.data?.shortLink) {
+        deeplink = dlJson.data.shortLink;
+      }
+    } catch (_) {
+      deeplink = null;
+    }
     bakongScheme = deeplink;
+    bakongAndroidIntent = deeplink;
   }
 
   const qrDataUrl =
@@ -586,6 +603,7 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
     billNumber,
     deeplink: deeplink || null,
     bakongScheme: bakongScheme || deeplink || null,
+    bakongAndroidIntent: bakongAndroidIntent || deeplink || null,
     abaScheme: abaScheme || null,
     abaAndroidIntent: abaAndroidIntent || null,
     abaPaywayLink: abaPaywayLink || null,
@@ -630,6 +648,7 @@ export async function initiateKhqrPayment(payload = {}, user = null) {
     qrDataUrl,
     deeplink: deeplink || null,
     bakongScheme: bakongScheme || deeplink || null,
+    bakongAndroidIntent: bakongAndroidIntent || deeplink || null,
     abaScheme: abaScheme || null,
     abaAndroidIntent: abaAndroidIntent || null,
     abaPaywayLink: abaPaywayLink || null,
