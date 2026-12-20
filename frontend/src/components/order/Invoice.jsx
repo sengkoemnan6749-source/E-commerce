@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Printer, ArrowLeft, Phone, Mail, Globe, Send, Copy, Check } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Printer, ArrowLeft, Phone, Mail, Globe, Send, Copy, Check, ImageDown, FileDown } from 'lucide-react';
 import { formatUSD, formatKHR } from '../../utils/formatPrice';
 import { formatDate } from '../../utils/formatDate';
 import { formatOrderStatus } from '../../services/orderService';
@@ -7,21 +7,292 @@ import Button from '../common/Button';
 import { useLanguage } from '../../store/StoreContext';
 import { translateOrderStatusLabel } from '../../utils/translations';
 
+const EXPORT_WIDTH_PX = 820;
+const MAX_CANVAS_HEIGHT_PX = 12000;
+const A4_WIDTH_MM = 210;
+const A4_HEIGHT_MM = 297;
+const PDF_MARGIN_MM = 10;
+
+function getSafeInvoiceBaseName(orderId) {
+  const cleaned = String(orderId || '')
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/^INV-/i, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 64);
+
+  return `INV-${cleaned || 'order'}`;
+}
+
+async function waitForInvoiceAssets(container) {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // Proceed even if font readiness cannot be queried
+    }
+  }
+
+  const images = Array.from(container.querySelectorAll('img'));
+  await Promise.all(
+    images.map(
+      (img) =>
+        new Promise((resolve) => {
+          if (img.complete) {
+            resolve();
+            return;
+          }
+          const timer = setTimeout(resolve, 4000);
+          const done = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+        })
+    )
+  );
+}
+
+async function renderInvoiceCanvas(element) {
+  await waitForInvoiceAssets(element);
+  const { default: html2canvas } = await import('html2canvas');
+
+  const estimatedHeight = Math.max(element.scrollHeight || 1100, 1);
+  const safeScale = Math.max(1, Math.min(2, MAX_CANVAS_HEIGHT_PX / estimatedHeight));
+
+  return html2canvas(element, {
+    scale: safeScale,
+    useCORS: true,
+    allowTaint: false,
+    backgroundColor: '#ffffff',
+    logging: false,
+    windowWidth: Math.max(window.innerWidth || 0, 1024),
+    scrollX: 0,
+    scrollY: 0,
+    onclone: (clonedDoc) => {
+      const target = clonedDoc.querySelector('[data-invoice-export="true"]');
+      if (!target) return;
+
+      const hasKhmerScope = Boolean(target.closest('.lang-kh'));
+
+      target.style.width = `${EXPORT_WIDTH_PX}px`;
+      target.style.maxWidth = `${EXPORT_WIDTH_PX}px`;
+      target.style.margin = '0';
+      target.style.padding = '36px';
+      target.style.boxSizing = 'border-box';
+      target.style.boxShadow = 'none';
+      target.style.borderRadius = '0';
+      target.style.backgroundColor = '#ffffff';
+      target.style.overflow = 'visible';
+
+      const scrollWrappers = target.querySelectorAll('.overflow-x-auto');
+      scrollWrappers.forEach((el) => {
+        el.style.overflow = 'visible';
+      });
+
+      const truncatedEls = target.querySelectorAll('.truncate');
+      truncatedEls.forEach((el) => {
+        el.style.overflow = 'visible';
+        el.style.textOverflow = 'clip';
+        el.style.whiteSpace = 'normal';
+      });
+
+      const exportStage = clonedDoc.createElement('div');
+      if (hasKhmerScope) {
+        exportStage.className = 'lang-kh';
+      }
+      exportStage.style.backgroundColor = '#ffffff';
+      exportStage.style.width = `${EXPORT_WIDTH_PX}px`;
+      exportStage.style.margin = '0';
+      exportStage.style.padding = '0';
+      exportStage.appendChild(target);
+
+      clonedDoc.body.style.margin = '0';
+      clonedDoc.body.style.padding = '0';
+      clonedDoc.body.style.backgroundColor = '#ffffff';
+      clonedDoc.body.style.overflow = 'visible';
+      clonedDoc.body.replaceChildren(exportStage);
+    },
+  });
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) {
+        resolve(blob);
+      } else {
+        reject(new Error('Failed to generate PNG blob'));
+      }
+    }, 'image/png');
+  });
+}
+
+function triggerBlobDownload(blob, filename) {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+}
+
+function releaseCanvas(canvas) {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
 export default function Invoice({ order, onBack }) {
   const [copied, setCopied] = useState(false);
+  const [exporting, setExporting] = useState(null); // 'png' | 'pdf' | null
+  const [exportError, setExportError] = useState('');
+  const invoiceRef = useRef(null);
   const { language } = useLanguage();
 
   if (!order) return null;
 
+  const baseFileName = getSafeInvoiceBaseName(order.id);
+
   const handlePrint = () => {
+    setExportError('');
     window.print();
   };
 
-  const handleCopyId = () => {
-    if (order.id) {
-      navigator.clipboard?.writeText(order.id);
+  const handleCopyId = async () => {
+    if (!order.id || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(String(order.id));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard access may be denied in restricted contexts
+    }
+  };
+
+  const handleDownloadPNG = async () => {
+    if (exporting || !invoiceRef.current) return;
+    setExporting('png');
+    setExportError('');
+    let canvas = null;
+    try {
+      canvas = await renderInvoiceCanvas(invoiceRef.current);
+      const blob = await canvasToPngBlob(canvas);
+      triggerBlobDownload(blob, `${baseFileName}.png`);
+    } catch (err) {
+      console.error('Invoice PNG export failed:', err);
+      setExportError(
+        language === 'km'
+          ? 'មិនអាចទាញយកជា PNG បានទេ។ សូមព្យាយាមម្តងទៀត ឬប្រើប៊ូតុងបោះពុម្ព។'
+          : 'Could not download invoice as PNG. Please try again or use Print.'
+      );
+    } finally {
+      releaseCanvas(canvas);
+      setExporting(null);
+    }
+  };
+
+  const handleDownloadPDF = async () => {
+    if (exporting || !invoiceRef.current) return;
+    setExporting('pdf');
+    setExportError('');
+    let canvas = null;
+    try {
+      canvas = await renderInvoiceCanvas(invoiceRef.current);
+      const { jsPDF } = await import('jspdf');
+
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4',
+        compress: true,
+      });
+
+      const printableWidthMm = A4_WIDTH_MM - PDF_MARGIN_MM * 2;
+      const printableHeightMm = A4_HEIGHT_MM - PDF_MARGIN_MM * 2;
+      const scaledHeightMm = (canvas.height * printableWidthMm) / canvas.width;
+
+      if (scaledHeightMm <= printableHeightMm) {
+        const imgData = canvas.toDataURL('image/png');
+        pdf.addImage(
+          imgData,
+          'PNG',
+          PDF_MARGIN_MM,
+          PDF_MARGIN_MM,
+          printableWidthMm,
+          scaledHeightMm,
+          undefined,
+          'FAST'
+        );
+      } else {
+        const sliceHeightPx = Math.floor((printableHeightMm * canvas.width) / printableWidthMm);
+        let offsetY = 0;
+        let pageIndex = 0;
+
+        while (offsetY < canvas.height) {
+          const currentSliceHeightPx = Math.min(sliceHeightPx, canvas.height - offsetY);
+          const sliceCanvas = document.createElement('canvas');
+          sliceCanvas.width = canvas.width;
+          sliceCanvas.height = currentSliceHeightPx;
+
+          const ctx = sliceCanvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Canvas 2D context unavailable');
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+          ctx.drawImage(
+            canvas,
+            0,
+            offsetY,
+            canvas.width,
+            currentSliceHeightPx,
+            0,
+            0,
+            canvas.width,
+            currentSliceHeightPx
+          );
+
+          const sliceData = sliceCanvas.toDataURL('image/png');
+          const sliceHeightMm = (currentSliceHeightPx * printableWidthMm) / canvas.width;
+
+          if (pageIndex > 0) {
+            pdf.addPage();
+          }
+          pdf.addImage(
+            sliceData,
+            'PNG',
+            PDF_MARGIN_MM,
+            PDF_MARGIN_MM,
+            printableWidthMm,
+            sliceHeightMm,
+            undefined,
+            'FAST'
+          );
+
+          releaseCanvas(sliceCanvas);
+          offsetY += currentSliceHeightPx;
+          pageIndex += 1;
+        }
+      }
+
+      pdf.save(`${baseFileName}.pdf`);
+    } catch (err) {
+      console.error('Invoice PDF export failed:', err);
+      setExportError(
+        language === 'km'
+          ? 'មិនអាចទាញយកជា PDF បានទេ។ សូមព្យាយាមម្តងទៀត ឬប្រើប៊ូតុងបោះពុម្ព។'
+          : 'Could not download invoice as PDF. Please try again or use Print.'
+      );
+    } finally {
+      releaseCanvas(canvas);
+      setExporting(null);
     }
   };
 
@@ -54,7 +325,7 @@ export default function Invoice({ order, onBack }) {
           </Button>
         ) : <div />}
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleCopyId}
             type="button"
@@ -76,15 +347,58 @@ export default function Invoice({ order, onBack }) {
             )}
           </button>
 
-          <Button variant="secondary" size="sm" onClick={handlePrint}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleDownloadPNG}
+            loading={exporting === 'png'}
+            disabled={Boolean(exporting)}
+            icon={ImageDown}
+          >
+            <span>{language === 'km' ? 'ទាញយក PNG' : 'Download PNG'}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={handleDownloadPDF}
+            loading={exporting === 'pdf'}
+            disabled={Boolean(exporting)}
+            icon={FileDown}
+          >
+            <span>{language === 'km' ? 'ទាញយក PDF' : 'Download PDF'}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={handlePrint}
+            disabled={Boolean(exporting)}
+            title={language === 'km' ? 'បោះពុម្ព' : 'Print'}
+            aria-label={language === 'km' ? 'បោះពុម្ព' : 'Print'}
+            className="border border-slate-200 text-slate-700 hover:text-slate-900"
+          >
             <Printer className="w-4 h-4" />
-            <span>{language === 'km' ? 'បោះពុម្ព / រក្សាទុក PDF' : 'Print / Save PDF'}</span>
           </Button>
         </div>
       </div>
 
+      {exportError && (
+        <div
+          role="alert"
+          className="mb-4 px-3.5 py-2.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl print:hidden"
+        >
+          {exportError}
+        </div>
+      )}
+
       {/* Ruled Formal Paper Invoice Sheet */}
       <div
+        ref={invoiceRef}
+        data-invoice-export="true"
         className="bg-white border border-slate-300 shadow-sm p-4 sm:p-9 print:border-none print:shadow-none print:p-0 text-slate-900"
         style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
       >
